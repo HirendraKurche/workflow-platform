@@ -1,0 +1,56 @@
+{
+  "id": "loan_approval",
+  "name": "Personal Loan Approval",
+  "version": "1.0",
+  "description": "Evaluates personal loan applications for approval, rejection, or manual review.",
+  "rules": [
+    {
+      "name": "mandatory_fields_check",
+      "type": "mandatory_field",
+      "field": "applicant_name",
+      "on_fail": "reject"
+    },
+    {
+      "name": "credit_score_check",
+      "type": "threshold_check",
+      "field": "credit_score",
+      "min": 650,
+      "on_fail": "reject"
+    },
+    {
+      "name": "income_check",
+      "type": "threshold_check",
+      "field": "annual_income",
+      "min": 300000,
+      "on_fail": "reject"
+    },
+    {
+      "name": "employment_status_check",
+      "type": "enum_check",
+      "field": "employment_status",
+      "allowed_values": ["employed", "self_employed", "business_owner"],
+      "on_fail": "manual_review"
+    },
+    {
+      "name": "high_value_loan_check",
+      "type": "conditional_branch",
+      "condition_field": "loan_amount",
+      "condition_operator": "gte",
+      "condition_threshold": 1000000,
+      "then_rule": {
+        "name": "high_value_credit_check",
+        "type": "threshold_check",
+        "field": "credit_score",
+        "min": 750,
+        "on_fail": "reject"
+      },
+      "on_fail": "reject"
+    },
+    {
+      "name": "kyc_verification",
+      "type": "external_api_check",
+      "endpoint": "kyc_bureau",
+      "on_fail": "reject"
+    }
+  ]
+}

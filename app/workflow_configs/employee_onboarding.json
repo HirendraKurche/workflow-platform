@@ -1,0 +1,50 @@
+{
+  "id": "employee_onboarding",
+  "name": "Employee Onboarding",
+  "version": "1.0",
+  "description": "Validates new hire onboarding requests and triggers background verification.",
+  "rules": [
+    {
+      "name": "mandatory_name_check",
+      "type": "mandatory_field",
+      "field": "full_name",
+      "on_fail": "reject"
+    },
+    {
+      "name": "department_check",
+      "type": "enum_check",
+      "field": "department",
+      "allowed_values": ["engineering", "hr", "finance", "operations", "sales", "product"],
+      "on_fail": "reject"
+    },
+    {
+      "name": "experience_check",
+      "type": "threshold_check",
+      "field": "years_of_experience",
+      "min": 0,
+      "max": 50,
+      "on_fail": "reject"
+    },
+    {
+      "name": "senior_role_threshold",
+      "type": "conditional_branch",
+      "condition_field": "years_of_experience",
+      "condition_operator": "gte",
+      "condition_threshold": 8,
+      "then_rule": {
+        "name": "senior_role_level_check",
+        "type": "enum_check",
+        "field": "role_level",
+        "allowed_values": ["senior", "lead", "principal", "manager"],
+        "on_fail": "manual_review"
+      },
+      "on_fail": "manual_review"
+    },
+    {
+      "name": "background_verification",
+      "type": "external_api_check",
+      "endpoint": "background_check_bureau",
+      "on_fail": "manual_review"
+    }
+  ]
+}

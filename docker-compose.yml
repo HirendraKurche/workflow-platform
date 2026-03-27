@@ -1,0 +1,40 @@
+version: "3.9"
+
+services:
+
+  # ── PostgreSQL (optional — app defaults to SQLite without this) ──────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: workflow_user
+      POSTGRES_PASSWORD: workflow_pass
+      POSTGRES_DB: workflow_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workflow_user -d workflow_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ── FastAPI application ────────────────────────────────────────────────────
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://workflow_user:workflow_pass@db:5432/workflow_db
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      APP_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - .:/app   # live reload in development — remove in production
+
+volumes:
+  postgres_data:

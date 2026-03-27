@@ -1,0 +1,40 @@
+{
+  "id": "vendor_approval",
+  "name": "Vendor Registration Approval",
+  "version": "1.0",
+  "description": "Evaluates vendor registration requests for compliance and financial eligibility.",
+  "rules": [
+    {
+      "name": "mandatory_company_name",
+      "type": "mandatory_field",
+      "field": "company_name",
+      "on_fail": "reject"
+    },
+    {
+      "name": "mandatory_gst_number",
+      "type": "mandatory_field",
+      "field": "gst_number",
+      "on_fail": "reject"
+    },
+    {
+      "name": "turnover_check",
+      "type": "threshold_check",
+      "field": "annual_turnover",
+      "min": 1000000,
+      "on_fail": "reject"
+    },
+    {
+      "name": "category_check",
+      "type": "enum_check",
+      "field": "category",
+      "allowed_values": ["technology", "manufacturing", "services", "logistics", "healthcare", "finance"],
+      "on_fail": "manual_review"
+    },
+    {
+      "name": "compliance_check",
+      "type": "external_api_check",
+      "endpoint": "compliance_bureau",
+      "on_fail": "reject"
+    }
+  ]
+}
