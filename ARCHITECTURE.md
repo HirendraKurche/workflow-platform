@@ -160,8 +160,110 @@ Add one method to `RulesEngine._evaluate_single()` dispatcher. No other file cha
 
 ## Scaling Considerations
 
-- **Horizontal scaling**: the API layer is stateless — multiple instances can run behind a load balancer.
-- **DB bottleneck**: `AuditLog` is append-only and grows fast. Partition by `timestamp` on PostgreSQL for large deployments.
-- **Rule evaluation**: currently synchronous. High-volume use cases should move `WorkflowExecutor.execute()` into a Celery task queue.
-- **Config caching**: `WorkflowConfig` records change rarely. Add Redis caching with a TTL to avoid repeated DB reads per request.
-- **LLM calls**: `GET /explain` is on-demand. Do not call Gemini inline during `execute` — keep it separate to avoid latency on the critical path.
+### Current Architecture (Hackathon / Demo)
+
+The current setup uses **SQLite** + single-process **uvicorn** — perfect for development and demo purposes. Below is how this system would scale to handle **thousands of requests per second** in a production ScoreMe environment.
+
+### Production Deployment Architecture
+
+```
+                        ┌─────────────────┐
+                        │   AWS ALB /      │
+       Clients ────────▶│   Nginx LB       │
+                        └────────┬─────────┘
+                                 │
+              ┌──────────────────┼──────────────────┐
+              ▼                  ▼                  ▼
+     ┌────────────────┐ ┌────────────────┐ ┌────────────────┐
+     │ FastAPI Pod 1  │ │ FastAPI Pod 2  │ │ FastAPI Pod N  │
+     │ (gunicorn +    │ │ (gunicorn +    │ │ (gunicorn +    │
+     │  uvicorn       │ │  uvicorn       │ │  uvicorn       │
+     │  workers)      │ │  workers)      │ │  workers)      │
+     └───────┬────────┘ └───────┬────────┘ └───────┬────────┘
+             │                  │                  │
+             └──────────────────┼──────────────────┘
+                                │
+                    ┌───────────┴───────────┐
+                    ▼                       ▼
+          ┌──────────────────┐    ┌──────────────────┐
+          │   PgBouncer      │    │   Redis Cluster   │
+          │   (Connection    │    │   (Config cache + │
+          │    Pooling)      │    │    Celery broker) │
+          └────────┬─────────┘    └──────────────────┘
+                   ▼
+          ┌──────────────────┐
+          │  AWS RDS for     │
+          │  PostgreSQL      │
+          │  (Multi-AZ,      │
+          │   Read Replicas) │
+          └──────────────────┘
+```
+
+### 1. Horizontal Scaling — Stateless API Layer
+
+The FastAPI application is **fully stateless** — all state lives in the database. This means:
+
+- Deploy **N container replicas** behind an **AWS Application Load Balancer** (ALB) or Nginx reverse proxy.
+- Use **Kubernetes (EKS)** or **AWS ECS** with auto-scaling policies based on CPU/request count.
+- Each container runs **gunicorn** with multiple **uvicorn workers** (e.g., `gunicorn -w 4 -k uvicorn.workers.UvicornWorker`) for multi-core utilisation.
+- **Target**: 4 pods × 4 workers = 16 concurrent request handlers → ~1,000+ req/sec for rule evaluation workloads.
+
+### 2. Database — Managed PostgreSQL (AWS RDS)
+
+| Concern | Solution |
+|---|---|
+| **High availability** | AWS RDS Multi-AZ deployment with automatic failover |
+| **Read scaling** | Read replicas for `GET /workflows/{id}`, `GET /audit`, `GET /configs` endpoints |
+| **JSONB indexing** | GIN indexes on `config` and `result` JSONB columns for fast query filtering |
+| **Backup & recovery** | Automated daily snapshots with point-in-time recovery |
+
+### 3. Connection Pooling — PgBouncer
+
+Direct connections from multiple FastAPI workers would exhaust PostgreSQL's connection limit. **PgBouncer** sits between the app and the database:
+
+- **Transaction-mode pooling**: each query borrows a connection only for the duration of the transaction.
+- Supports **hundreds of application connections** mapped to a small pool of ~20-50 actual PostgreSQL connections.
+- Eliminates connection storm issues during auto-scaling events.
+
+### 4. Async Task Queue — Celery + Redis
+
+Currently, rule evaluation and external API checks are **synchronous** (blocking the HTTP thread). At scale:
+
+- Move `WorkflowExecutor.execute()` into a **Celery task** with Redis as the message broker.
+- The `POST /execute` endpoint returns immediately with `status: SUBMITTED` and a `request_id`.
+- Clients poll `GET /workflows/{request_id}` or receive a **webhook callback** when processing completes.
+- Celery workers can be scaled independently from the API pods.
+- **External API retries** (tenacity) happen in the background without holding HTTP connections open.
+
+### 5. Caching — Redis
+
+| What to Cache | Strategy | TTL |
+|---|---|---|
+| `WorkflowConfig` records | Cache on first read, invalidate on `POST /configs` | 5 minutes |
+| Idempotency results | Cache completed `request_id` → `result` | 24 hours |
+| LLM explanations | Cache Gemini responses per `request_id` | 1 hour |
+
+This eliminates repeated database reads for config lookups (which happen on every single `execute` call) and avoids redundant LLM API costs.
+
+### 6. Audit Log Partitioning
+
+The `audit_logs` table is **append-only** and grows rapidly at scale. PostgreSQL table partitioning by `timestamp` ensures:
+
+- Queries for recent audit data remain fast (only scan the current partition).
+- Old partitions can be archived to cold storage (S3) or dropped after retention period.
+- Example: monthly partitions — `audit_logs_2026_03`, `audit_logs_2026_04`, etc.
+
+### 7. Observability (Production Monitoring)
+
+- **Structured logging**: JSON logs with `request_id` correlation for distributed tracing.
+- **Metrics**: Prometheus + Grafana dashboards for request latency, error rates, rule evaluation times.
+- **Alerting**: PagerDuty/Slack alerts on external dependency failures, high error rates, or DB connection saturation.
+
+### Summary — Scaling Path
+
+| Load Level | Architecture | Expected Throughput |
+|---|---|---|
+| Demo / Hackathon | SQLite + single uvicorn | ~50 req/sec |
+| Small production | PostgreSQL + 2 pods + PgBouncer | ~500 req/sec |
+| Medium production | RDS Multi-AZ + 4 pods + Redis cache + Celery | ~2,000 req/sec |
+| Large production | RDS + Read Replicas + 10+ pods + partitioned audit logs | ~10,000+ req/sec |
